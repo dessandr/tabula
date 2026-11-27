@@ -72,6 +72,10 @@ tabulad mode off       # 끔 (태블릿의 가상 마우스·키보드도 사라
 데몬이 adb로 태블릿 안에 주입기를 띄우고 → 태블릿 앱이 거기 붙어서 준비됐다고 알리면 →
 화면 오른쪽 끝 경계를 켬. adb 기기가 여러 대면 `TABULA_ADB_SERIAL`로 고름.
 터치패드 세 손가락 제스처는 그놈이 직접 처리해서 태블릿으로 안 넘어감.
+태블릿 포인터 가속(빠르면 최대 3배 이상)을 끌 수 없어서, 특히 무선에선 커서가 아직 왼쪽 끝에
+안 닿았는데 노트북으로 돌아올 수 있음. 그럴 땐 Ctrl+Alt+←를 같이 씀. (레노버 태블릿의 커서
+위치 API `IInputManager.registerPointerPositionChangedListener`·`setPointerPosition`은
+`com.motorola.permission.POINTER_CONTROL` 권한이 필요해서 shell 권한으로도 못 씀.)
 
 ## 파일 위치
 
