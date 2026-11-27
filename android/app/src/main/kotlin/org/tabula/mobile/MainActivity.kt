@@ -150,6 +150,7 @@ private fun MainScreen(onScan: () -> Unit, onPaste: (String) -> Unit) {
   val rtt by link.rtt.collectAsStateWithLifecycle()
   val host by link.host.collectAsStateWithLifecycle()
   var pasting by remember { mutableStateOf(false) }
+  var confirmingForget by remember { mutableStateOf(false) }
 
   Scaffold { padding ->
     Column(
@@ -190,14 +191,38 @@ private fun MainScreen(onScan: () -> Unit, onPaste: (String) -> Unit) {
                 Text("연결 끊기")
               }
           }
-          // Unpaired가 되면 서비스는 알아서 멈춤
-          TextButton(onClick = { link.core.forget() }) { Text("페어링 해제") }
+          // "연결 끊기" 바로 옆이라 잘못 누르기 쉬워서 한 번 더 물어봄
+          TextButton(onClick = { confirmingForget = true }) { Text("페어링 해제") }
         }
       }
     }
   }
 
   if (pasting) PasteDialog(onDismiss = { pasting = false }, onSubmit = { pasting = false; onPaste(it) })
+  if (confirmingForget) {
+    AlertDialog(
+      onDismissRequest = { confirmingForget = false },
+      title = { Text("페어링을 해제할까요?") },
+      text = {
+        Text(
+          "이 태블릿에서 ${host?.name ?: "노트북"} 정보를 지워요. 다시 쓰려면 노트북에서 " +
+            "tabulad pair로 QR을 새로 띄워야 해요. 노트북 쪽 목록은 tabulad forget으로 따로 지워요."
+        )
+      },
+      confirmButton = {
+        // Unpaired가 되면 서비스는 알아서 멈춤
+        TextButton(
+          onClick = {
+            confirmingForget = false
+            link.core.forget()
+          }
+        ) {
+          Text("해제")
+        }
+      },
+      dismissButton = { TextButton(onClick = { confirmingForget = false }) { Text("취소") } },
+    )
+  }
 }
 
 @Composable
