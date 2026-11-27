@@ -105,7 +105,7 @@ pub async fn run(port: u16, pair: bool, no_dbus: bool) -> Result<()> {
         }
     }
     info!("shutting down");
-    server.close();
+    server.shutdown().await;
     Ok(())
 }
 

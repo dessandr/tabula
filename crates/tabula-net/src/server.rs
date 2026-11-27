@@ -245,6 +245,13 @@ impl Server {
     pub fn close(&self) {
         self.endpoint.close(0u32.into(), b"bye");
     }
+
+    /// 닫고 태블릿들에 종료 알림이 실제로 나갈 때까지 기다림 (최대 1초).
+    /// 그냥 닫고 프로세스가 끝나면 태블릿은 idle timeout(15초)이 지나야 끊긴 걸 앎.
+    pub async fn shutdown(&self) {
+        self.close();
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.endpoint.wait_idle()).await;
+    }
 }
 
 async fn handle(incoming: quinn::Incoming, shared: Arc<Shared>) -> Result<()> {
