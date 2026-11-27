@@ -79,6 +79,8 @@ androidComponents {
 }
 
 dependencies {
+  // shell 권한 입력 주입기. 같은 APK에 들어가야 app_process로 띄울 수 있음
+  implementation(project(":privileged"))
   implementation(platform(libs.compose.bom))
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.activity.compose)

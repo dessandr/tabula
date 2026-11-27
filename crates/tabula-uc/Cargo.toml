@@ -1,5 +1,6 @@
 [package]
 name = "tabula-uc"
+description = "유니버설 컨트롤 판단: 데드레코닝 복귀, evdev→HID 키 변환"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,3 +8,4 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+tabula-proto.workspace = true

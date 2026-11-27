@@ -5,7 +5,9 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context};
-use tabula_proto::{ClientMsg, DeviceKind, ErrorCode, ScreenInfo, ServerMsg, PROTOCOL_VERSION};
+use tabula_proto::{
+    ClientMsg, DeviceKind, ErrorCode, InputMsg, ScreenInfo, ServerMsg, PROTOCOL_VERSION,
+};
 use tokio::sync::mpsc;
 use tracing::debug;
 
@@ -47,6 +49,7 @@ pub struct Session {
     pub newly_paired: bool,
     tx: mpsc::UnboundedSender<ClientMsg>,
     rx: mpsc::UnboundedReceiver<ServerMsg>,
+    input_rx: Option<mpsc::UnboundedReceiver<InputMsg>>,
     writer: tokio::task::JoinHandle<()>,
     endpoint: quinn::Endpoint,
 }
@@ -56,6 +59,11 @@ impl Session {
         self.tx
             .send(msg)
             .map_err(|_| ClientError::Other(anyhow!("connection closed")))
+    }
+
+    /// UC 입력 수신기를 가져감 (한 번만). 제어 메시지(`recv`)와 따로 `select!`할 수 있게 분리함.
+    pub fn take_input(&mut self) -> Option<mpsc::UnboundedReceiver<InputMsg>> {
+        self.input_rx.take()
     }
 
     /// 노트북에서 온 다음 메시지. 연결이 끊기면 `None`.
@@ -194,6 +202,21 @@ async fn handshake(
             }
         }
     });
+    // 노트북이 여는 입력 스트림(단방향)을 받음
+    let (input_tx, input_rx) = mpsc::unbounded_channel::<InputMsg>();
+    let input_conn = conn.clone();
+    tokio::spawn(async move {
+        while let Ok(mut recv) = input_conn.accept_uni().await {
+            let input_tx = input_tx.clone();
+            tokio::spawn(async move {
+                while let Ok(Some(m)) = read_msg::<InputMsg>(&mut recv).await {
+                    if input_tx.send(m).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
 
     Ok(Session {
         conn,
@@ -201,6 +224,7 @@ async fn handshake(
         newly_paired,
         tx,
         rx,
+        input_rx: Some(input_rx),
         writer,
         endpoint,
     })

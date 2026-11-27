@@ -11,6 +11,7 @@ use tabula_proto::{ClientMsg, DeviceKind, ErrorCode, PrivilegeMethod, ServerMsg}
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
+use crate::injector::Injector;
 use crate::store::SavedHost;
 use crate::{LinkState, Screen, Shared};
 
@@ -29,11 +30,16 @@ pub(crate) struct DeviceState {
 }
 
 impl DeviceState {
-    fn status_msg(&self) -> ClientMsg {
+    fn status_msg(&self, injector: &Option<Injector>) -> ClientMsg {
         ClientMsg::Status {
             battery_pct: self.battery_pct,
             charging: self.charging,
-            privilege: PrivilegeMethod::None,
+            // 지금은 노트북이 adb로 띄운 주입기만 있음 (Shizuku는 나중에)
+            privilege: if injector.is_some() {
+                PrivilegeMethod::HostAdb
+            } else {
+                PrivilegeMethod::None
+            },
         }
     }
 }
@@ -88,6 +94,8 @@ async fn run_inner(
     flags: &LoopFlags,
 ) -> Option<LinkState> {
     let mut attempt = 0usize;
+    // 주입기 연결은 노트북과 재접속해도 유지함 (주입기는 태블릿 안에 있음)
+    let mut injector: Option<Injector> = None;
     // 첫 Connecting은 launch()가 동기로 알림 (pair() 직후 상태를 바로 믿을 수 있게)
     loop {
         let addrs = tokio::select! {
@@ -131,7 +139,15 @@ async fn run_inner(
                         host_name: target.host_name.clone(),
                     },
                 );
-                let ended = drive(shared, generation, session, hello_screen, &mut stop).await;
+                let ended = drive(
+                    shared,
+                    generation,
+                    session,
+                    hello_screen,
+                    &mut stop,
+                    &mut injector,
+                )
+                .await;
                 flags.connected.store(false, Ordering::SeqCst);
                 match ended {
                     Ended::Stopped => return None,
@@ -196,11 +212,14 @@ async fn drive(
     mut s: Session,
     hello_screen: Screen,
     stop: &mut watch::Receiver<bool>,
+    injector: &mut Option<Injector>,
 ) -> Ended {
     let lost = || Ended::Lost("연결이 끊겼어요".into());
     let mut device = shared.device.subscribe();
     let mut sent = *device.borrow_and_update();
-    if s.send(sent.status_msg()).is_err() {
+    let mut input = s.take_input().expect("fresh session has an input receiver");
+    let mut dropped_inputs = 0u64;
+    if s.send(sent.status_msg(injector)).is_err() {
         return lost();
     }
     // 접속하는 사이 화면이 돌아갔을 수 있음
@@ -228,11 +247,48 @@ async fn drive(
                     shared.emit_rtt(generation, ms);
                 }
                 Some(ServerMsg::SetMode(m)) => shared.emit_mode(generation, m.into()),
+                Some(ServerMsg::UseInjector { port, token }) => {
+                    if injector.as_ref().is_some_and(|i| i.port == port && i.token == token) {
+                        continue;
+                    }
+                    *injector = match Injector::connect(port, &token).await {
+                        Ok(i) => {
+                            info!(port, "injector connected: virtual mouse and keyboard ready");
+                            Some(i)
+                        }
+                        Err(e) => {
+                            warn!("injector: {e:#}");
+                            None
+                        }
+                    };
+                    if s.send(sent.status_msg(injector)).is_err() {
+                        return lost();
+                    }
+                }
                 Some(ServerMsg::Error { code: ErrorCode::NotPaired, .. }) => return Ended::Forgotten,
                 Some(ServerMsg::Error { message, .. }) => return Ended::Lost(message),
                 Some(other) => debug!(?other, "ignored message"),
                 None => return lost(),
             },
+            Some(m) = input.recv() => {
+                match injector.as_mut() {
+                    Some(inj) => {
+                        if let Err(e) = inj.send(&m).await {
+                            warn!("injector lost: {e:#}");
+                            *injector = None;
+                            if s.send(sent.status_msg(injector)).is_err() {
+                                return lost();
+                            }
+                        }
+                    }
+                    None => {
+                        dropped_inputs += 1;
+                        if dropped_inputs == 1 || dropped_inputs % 1000 == 0 {
+                            warn!(dropped_inputs, "UC input but no injector; dropping");
+                        }
+                    }
+                }
+            }
             changed = device.changed() => {
                 if changed.is_err() {
                     // Sender는 Shared에 있어서 코어가 살아 있는 동안 안 닫힘
@@ -245,7 +301,7 @@ async fn drive(
                     return lost();
                 }
                 if (now.battery_pct, now.charging) != (sent.battery_pct, sent.charging)
-                    && s.send(now.status_msg()).is_err()
+                    && s.send(now.status_msg(injector)).is_err()
                 {
                     return lost();
                 }

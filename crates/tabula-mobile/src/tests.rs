@@ -319,3 +319,123 @@ fn bad_qr_is_an_error() {
         Err(CoreError::BadQr(_))
     ));
 }
+
+/// 가짜 주입기: 토큰 한 줄 확인 후 받은 프레임 `(종류, 내용)`을 넘겨줌.
+fn fake_injector(token: &'static str) -> (u16, mpsc::Receiver<(u8, Vec<u8>)>) {
+    use std::io::{BufRead, Read};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (sock, _) = listener.accept().unwrap();
+        let mut r = std::io::BufReader::new(sock);
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        assert_eq!(line.trim_end(), token);
+        loop {
+            let mut head = [0u8; 3];
+            if r.read_exact(&mut head).is_err() {
+                break;
+            }
+            let mut body = vec![0u8; u16::from_be_bytes([head[1], head[2]]) as usize];
+            r.read_exact(&mut body).unwrap();
+            if tx.send((head[0], body)).is_err() {
+                break;
+            }
+        }
+    });
+    (port, rx)
+}
+
+#[test]
+fn uc_input_reaches_the_injector_as_hid_reports() {
+    use tabula_proto::hid::{keyboard_report, mouse_report, KEYBOARD_DESCRIPTOR, MOUSE_DESCRIPTOR};
+    use tabula_proto::{InputMsg, PrivilegeMethod, ServerMsg};
+
+    let mut laptop = Laptop::start();
+    let tab = Tablet::new();
+    tab.core.pair(laptop.pairing_uri()).unwrap();
+    tab.wait_state(connected);
+    let id = match laptop.wait_event(|e| matches!(e, ServerEvent::Connected(_))) {
+        ServerEvent::Connected(info) => info.id,
+        _ => unreachable!(),
+    };
+
+    let (port, frames) = fake_injector("tok");
+    assert!(laptop.server.send(
+        &id,
+        ServerMsg::UseInjector {
+            port,
+            token: "tok".into()
+        }
+    ));
+    // 장치 두 개: [id][이름 길이][이름][디스크립터]
+    let create = |id: u8, name: &str, desc: &[u8]| {
+        let mut b = vec![id, name.len() as u8];
+        b.extend_from_slice(name.as_bytes());
+        b.extend_from_slice(desc);
+        (1u8, b)
+    };
+    let next = || frames.recv_timeout(WAIT).expect("frame");
+    assert_eq!(next(), create(1, "tabula mouse", MOUSE_DESCRIPTOR));
+    assert_eq!(next(), create(2, "tabula keyboard", KEYBOARD_DESCRIPTOR));
+    // 노트북은 태블릿이 입력을 받을 수 있게 된 걸 앎
+    laptop.wait_event(|e| {
+        matches!(
+            e,
+            ServerEvent::Status {
+                privilege: PrivilegeMethod::HostAdb,
+                ..
+            }
+        )
+    });
+
+    for m in [
+        InputMsg::Mouse {
+            buttons: 1,
+            dx: 5,
+            dy: -3,
+            wheel: -1,
+            hwheel: 0,
+        },
+        InputMsg::Keyboard {
+            modifiers: 2,
+            keys: [4, 0, 0, 0, 0, 0],
+        },
+        InputMsg::EdgeReset,
+    ] {
+        assert!(laptop.server.send_input(&id, m));
+    }
+    let input = |id: u8, report: &[u8]| {
+        let mut b = vec![id];
+        b.extend_from_slice(report);
+        (2u8, b)
+    };
+    assert_eq!(next(), input(1, &mouse_report(1, 5, -3, -1, 0)));
+    assert_eq!(next(), input(2, &keyboard_report(2, [4, 0, 0, 0, 0, 0])));
+    for _ in 0..3 {
+        assert_eq!(next(), input(1, &mouse_report(0, -32767, 0, 0, 0)));
+    }
+
+    // 같은 주입기를 또 알려줘도 다시 붙지 않음 (새 CREATE가 없어야 함)
+    assert!(laptop.server.send(
+        &id,
+        ServerMsg::UseInjector {
+            port,
+            token: "tok".into()
+        }
+    ));
+    assert!(laptop.server.send_input(&id, InputMsg::EdgeReset));
+    assert_eq!(next().0, 2, "no re-create, straight to input");
+
+    // 멈추면 주입기 연결도 닫혀서 장치가 사라짐
+    tab.core.stop();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match frames.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(_) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("injector connection not closed"),
+        }
+    }
+}

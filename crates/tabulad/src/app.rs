@@ -7,10 +7,12 @@ use std::time::Duration;
 use anyhow::Result;
 use tabula_net::server::{Server, ServerEvent, ServerOptions};
 use tabula_net::{mdns, Identity, PairedStore, PairingOffer};
+use tabula_proto::Mode;
 use tokio::signal::unix::{signal, SignalKind};
+use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
-use crate::{dbus, dirs, qr};
+use crate::{dbus, dirs, qr, uc};
 
 /// 페어링 QR 유효 시간
 pub const PAIRING_TTL: Duration = Duration::from_secs(300);
@@ -18,9 +20,17 @@ pub const PAIRING_TTL: Duration = Duration::from_secs(300);
 pub struct App {
     pub server: Server,
     pub port: u16,
+    /// UC 컨트롤러가 모드 변화를 봄
+    mode: watch::Sender<Mode>,
 }
 
 impl App {
+    /// 모드를 바꾸고 태블릿과 UC 컨트롤러에 알림.
+    pub fn set_mode(&self, mode: Mode) {
+        self.server.set_mode(mode);
+        self.mode.send_replace(mode);
+    }
+
     /// 새 토큰을 발급하고 QR에 넣을 제안을 만듦.
     pub fn start_pairing(&self) -> PairingOffer {
         let token = self.server.start_pairing(PAIRING_TTL);
@@ -62,10 +72,14 @@ pub async fn run(port: u16, pair: bool, no_dbus: bool) -> Result<()> {
         }
     };
 
+    let (mode_tx, mode_rx) = watch::channel(server.mode());
     let app = Arc::new(App {
         server: server.clone(),
         port,
+        mode: mode_tx,
     });
+    let (uc_tx, uc_rx) = mpsc::unbounded_channel();
+    uc::spawn(server.clone(), mode_rx, uc_rx);
 
     let bus = if no_dbus {
         None
@@ -94,6 +108,7 @@ pub async fn run(port: u16, pair: bool, no_dbus: bool) -> Result<()> {
         tokio::select! {
             Some(ev) = events.recv() => {
                 log_event(&ev);
+                let _ = uc_tx.send(ev.clone());
                 if let Some(c) = &bus {
                     if let Err(e) = dbus::notify(c, &ev).await {
                         warn!("D-Bus notify failed: {e:#}");

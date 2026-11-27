@@ -55,7 +55,7 @@ impl DaemonIface {
     ) -> fdo::Result<()> {
         let m = Mode::parse(mode)
             .ok_or_else(|| fdo::Error::InvalidArgs(format!("unknown mode `{mode}`")))?;
-        self.app.server.set_mode(m);
+        self.app.set_mode(m);
         tracing::info!("mode -> {}", m.as_str());
         self.mode_changed(&emitter).await?;
         Ok(())

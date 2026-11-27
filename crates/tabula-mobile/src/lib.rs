@@ -13,6 +13,7 @@
 
 uniffi::setup_scaffolding!();
 
+mod injector;
 mod link;
 mod store;
 #[cfg(test)]

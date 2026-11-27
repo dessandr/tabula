@@ -1,5 +1,6 @@
 [package]
 name = "tabula-capture"
+description = "입력 캡처: InputCapture 포털(ashpd) + libei(reis)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,3 +8,13 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+tabula-uc = { path = "../tabula-uc" }
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "input_capture"] }
+reis = { version = "0.7", features = ["tokio"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tracing-subscriber.workspace = true

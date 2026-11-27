@@ -266,3 +266,88 @@ async fn forget_closes_connection() {
     );
     server.close();
 }
+
+#[tokio::test]
+async fn input_stream_and_targeted_control() {
+    use tabula_proto::InputMsg;
+    let dir = tempfile::tempdir().unwrap();
+    let host = Identity::load_or_create(dir.path(), "host").unwrap();
+    let tablet = Identity::generate("tablet").unwrap();
+    let store = PairedStore::load(&dir.path().join("paired.json")).unwrap();
+    let (server, mut events) = Server::bind(
+        &host,
+        store,
+        ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            host_name: "h".into(),
+        },
+    )
+    .unwrap();
+    let addr = server.local_addr().unwrap();
+    let srv = server.clone();
+    tokio::spawn(async move { srv.run().await });
+
+    let token = server.start_pairing(Duration::from_secs(60));
+    let mut s = connect(
+        &tablet,
+        host.fingerprint,
+        &[addr],
+        Some(&token),
+        &opts("Tab"),
+    )
+    .await
+    .unwrap();
+    let _ = expect_msg(&mut s).await; // SetMode
+    let id = loop {
+        if let ServerEvent::Connected(info) = next_event(&mut events).await {
+            break info.id;
+        }
+    };
+    let mut input = s.take_input().expect("input receiver");
+    assert!(s.take_input().is_none(), "only once");
+
+    // 특정 기기에 제어 메시지
+    assert!(server.send(
+        &id,
+        ServerMsg::UseInjector {
+            port: 4242,
+            token: "t".into()
+        }
+    ));
+    assert_eq!(
+        expect_msg(&mut s).await,
+        ServerMsg::UseInjector {
+            port: 4242,
+            token: "t".into()
+        }
+    );
+    assert!(!server.send("nope", ServerMsg::Pong { seq: 0, sent_us: 0 }));
+
+    // 입력은 순서대로, 많이 보내도 다 옴
+    let sent: Vec<InputMsg> = std::iter::once(InputMsg::EdgeReset)
+        .chain((0..500).map(|i| InputMsg::Mouse {
+            buttons: 0,
+            dx: i,
+            dy: -i,
+            wheel: 0,
+            hwheel: 0,
+        }))
+        .chain(std::iter::once(InputMsg::Keyboard {
+            modifiers: 1,
+            keys: [4, 0, 0, 0, 0, 0],
+        }))
+        .collect();
+    for m in &sent {
+        assert!(server.send_input(&id, m.clone()));
+    }
+    for want in &sent {
+        let got = tokio::time::timeout(Duration::from_secs(5), input.recv())
+            .await
+            .expect("input timeout")
+            .expect("input closed");
+        assert_eq!(&got, want);
+    }
+    assert!(!server.send_input("nope", InputMsg::EdgeReset));
+    s.close().await;
+    server.close();
+}

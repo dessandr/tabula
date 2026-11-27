@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use tabula_proto::{
-    ClientMsg, DeviceKind, ErrorCode, Mode, PrivilegeMethod, ScreenInfo, ServerMsg,
+    ClientMsg, DeviceKind, ErrorCode, InputMsg, Mode, PrivilegeMethod, ScreenInfo, ServerMsg,
     PROTOCOL_VERSION,
 };
 use tokio::sync::mpsc;
@@ -85,6 +85,8 @@ struct PendingPairing {
 struct Conn {
     info: DeviceInfo,
     tx: mpsc::UnboundedSender<ServerMsg>,
+    /// 입력 스트림 송신 큐 (처음 보낼 때 단방향 스트림을 엶)
+    input: mpsc::UnboundedSender<InputMsg>,
     quic: quinn::Connection,
 }
 
@@ -191,6 +193,26 @@ impl Server {
         for c in self.shared.conns.lock().unwrap().values() {
             let _ = c.tx.send(ServerMsg::SetMode(mode));
         }
+    }
+
+    /// 한 기기에 제어 메시지를 보냄. 연결돼 있지 않으면 false.
+    pub fn send(&self, id: &str, msg: ServerMsg) -> bool {
+        self.shared
+            .conns
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|c| c.tx.send(msg).is_ok())
+    }
+
+    /// 한 기기에 UC 입력을 보냄 (제어와 별개의 우선 스트림). 연결돼 있지 않으면 false.
+    pub fn send_input(&self, id: &str, msg: InputMsg) -> bool {
+        self.shared
+            .conns
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|c| c.input.send(msg).is_ok())
     }
 
     pub fn connected(&self) -> Vec<DeviceInfo> {
@@ -353,12 +375,15 @@ async fn handle(incoming: quinn::Incoming, shared: Arc<Shared>) -> Result<()> {
     // 쓰기는 전용 태스크로: 응답(Pong)과 데몬 쪽 명령(SetMode)이 한 큐로 감
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
     let _ = tx.send(ServerMsg::SetMode(*shared.mode.lock().unwrap()));
+    let (input_tx, input_rx) = mpsc::unbounded_channel::<InputMsg>();
+    tokio::spawn(input_writer(conn.clone(), input_rx));
     // 같은 기기가 다시 붙으면 (와이파이 전환 등) 예전 연결은 닫음
     let old = shared.conns.lock().unwrap().insert(
         id.clone(),
         Conn {
             info: info.clone(),
             tx: tx.clone(),
+            input: input_tx,
             quic: conn.clone(),
         },
     );
@@ -433,4 +458,29 @@ async fn handle(incoming: quinn::Incoming, shared: Arc<Shared>) -> Result<()> {
     info!(name = %device_name, %reason, "disconnected");
     shared.emit(ServerEvent::Disconnected { id, reason });
     Ok(())
+}
+
+/// UC 입력을 단방향 스트림 하나로 보냄. 제어 스트림보다 우선순위를 높게 둬서 영상·클립보드가
+/// 생겨도 입력이 먼저 나가게 함. 스트림은 첫 입력 때 엶.
+async fn input_writer(conn: quinn::Connection, mut rx: mpsc::UnboundedReceiver<InputMsg>) {
+    let Some(first) = rx.recv().await else {
+        return;
+    };
+    let mut send = match conn.open_uni().await {
+        Ok(s) => s,
+        Err(e) => {
+            debug!("open input stream: {e}");
+            return;
+        }
+    };
+    let _ = send.set_priority(10);
+    let mut next = Some(first);
+    while let Some(m) = next {
+        if let Err(e) = write_msg(&mut send, &m).await {
+            debug!("input stream: {e:#}");
+            return;
+        }
+        next = rx.recv().await;
+    }
+    let _ = send.finish();
 }

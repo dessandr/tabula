@@ -10,10 +10,12 @@
 //! tabulad dev-client [URI]    가짜 태블릿으로 접속 (안드 앱 없이 테스트)
 //! ```
 
+mod adb;
 mod app;
 mod dbus;
 mod devclient;
 mod qr;
+mod uc;
 
 use std::path::PathBuf;
 

@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod hid;
+
 /// 호환성 판단 기준. 메시지 enum에 변형을 *추가*만 하면 그대로 두고,
 /// 기존 변형의 필드를 바꾸면 올림 (postcard는 필드 순서 기반이라서).
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -138,11 +140,18 @@ pub enum ServerMsg {
         code: ErrorCode,
         message: String,
     },
+    /// 노트북이 adb로 띄운 shell 권한 주입기(태블릿 안 127.0.0.1:port)에 붙으라는 안내.
+    /// 토큰은 주입기가 만든 일회성 값이라 이 연결(인증된 QUIC)로만 전달됨.
+    UseInjector {
+        port: u16,
+        token: String,
+    },
 }
 
 // ─────────────────── 입력 스트림 (M1부터 씀, 노트북 → 태블릿) ───────────────────
 
-/// UC에서 태블릿 UHID로 그대로 쓸 리포트. 디스크립터는 태블릿 쪽 서비스가 가짐.
+/// UC 입력. 노트북 → 태블릿 입력 스트림(제어와 별개, 우선순위 높음)으로 감.
+/// 태블릿이 [`hid`]의 리포트로 바꿔서 가상 마우스·키보드에 씀.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum InputMsg {
     /// 상대이동 마우스: 버튼 비트(1=L, 2=R, 4=M), dx, dy, 세로/가로 휠.

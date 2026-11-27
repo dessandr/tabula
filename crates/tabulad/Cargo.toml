@@ -10,6 +10,8 @@ repository.workspace = true
 [dependencies]
 tabula-proto.workspace = true
 tabula-net.workspace = true
+tabula-uc = { path = "../tabula-uc" }
+tabula-capture = { path = "../tabula-capture" }
 anyhow.workspace = true
 tokio.workspace = true
 tracing.workspace = true
