@@ -9,6 +9,8 @@ members = [
     "crates/tabula-pen",
     "crates/tabula-clip",
     "crates/tabulad",
+    "crates/tabula-mobile",
+    "crates/uniffi-bindgen",
 ]
 
 [workspace.package]
@@ -16,7 +18,7 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 rust-version = "1.80"
-repository = "https://github.com/jmkang/tabula"
+repository = "https://github.com/dessandr/tabula"
 
 [workspace.dependencies]
 tabula-proto = { path = "crates/tabula-proto" }
@@ -29,6 +31,7 @@ postcard = { version = "1", features = ["use-std"] }
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uniffi = "=0.33.0"
 
 [profile.release]
 lto = "thin"

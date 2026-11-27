@@ -6,8 +6,9 @@ android/.gradle/
 android/**/build/
 android/local.properties
 android/.idea/
+android/.kotlin/
 *.iml
-android/app/src/main/jniLibs/
+# Rust 코어(.so)와 Kotlin 바인딩은 빌드 때 android/app/build/ 아래에 생김
 
 # GNOME extension build output
 gnome-extension/*.zip

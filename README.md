@@ -9,6 +9,8 @@
 - `tabula-proto`: 와이어 포맷 (postcard 프레임)
 - `tabula-net`: 인증서 지문 핀닝 + QR 일회용 토큰 페어링 + QUIC 제어 채널 + mDNS
 - `tabulad`: 데몬, D-Bus 인터페이스 `org.tabula.Daemon1`, CLI, 가짜 태블릿(`dev-client`)
+- `tabula-mobile` + `android/`: 태블릿 앱. QR(또는 기본 카메라 딥링크)로 페어링, 백그라운드
+  연결 유지·재접속, 노트북 모드·지연 표시, 배터리·화면 회전 전달
 
 ## 빠른 확인 (안드 앱 없이)
 
@@ -25,6 +27,32 @@ tabulad dev-client                          # 다음부턴 토큰 없이 재연�
 
 방화벽을 쓰면 `sudo ufw allow 47800/udp` 와 mDNS(`5353/udp`)를 열어야 태블릿이 붙음.
 
+## 안드 앱 빌드
+
+한 번만 준비 (sudo 필요 없음, JDK도 Gradle이 알아서 받음):
+
+```bash
+rustup target add aarch64-linux-android
+cargo install cargo-ndk
+# Android SDK: https://developer.android.com/studio#command-tools 의 cmdline-tools를
+# ~/Android/Sdk/cmdline-tools/latest 에 풀고
+~/Android/Sdk/cmdline-tools/latest/bin/android --sdk=$HOME/Android/Sdk sdk install \
+  platforms/android-37.2 build-tools/37.0.0 ndk/30.0.16248370
+echo "sdk.dir=$HOME/Android/Sdk" > android/local.properties
+```
+
+빌드·설치 (Rust 코어 크로스컴파일과 Kotlin 바인딩 생성까지 Gradle이 같이 함):
+
+```bash
+cd android
+./gradlew assembleDebug                     # app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb logcat -s tabula                        # Rust 코어와 앱 로그
+```
+
+태블릿에서 앱을 열고 노트북의 `tabulad pair` QR을 스캔하면 페어링됨. Android 17 이상은
+"근처 기기(로컬 네트워크)" 권한을 허용해야 노트북에 붙음.
+
 ## 파일 위치
 
 | 무엇 | 경로 |
@@ -32,6 +60,7 @@ tabulad dev-client                          # 다음부턴 토큰 없이 재연�
 | 노트북 인증서·키 | `~/.local/share/tabula/host.{crt,key}.der` |
 | 페어링된 기기 | `~/.config/tabula/paired.json` |
 | dev-client 상태 | `~/.local/share/tabula/dev-client/` |
+| 태블릿 인증서·노트북 정보 | 앱 전용 저장소 `files/device.{crt,key}.der`, `files/host.json` (백업·기기 이전 안 됨) |
 
 ## 레포 구조
 
@@ -44,7 +73,10 @@ crates/tabula-uc        UC 상태머신, 데드레코닝       (M1–M2)
 crates/tabula-display   가상 모니터 + 인코딩          (M3)
 crates/tabula-pen       uinput 가상 펜                (M4, M6)
 crates/tabula-clip      클립보드, 파일                (M2, M5)
-android/                Kotlin 앱 + Rust 코어(uniffi)  (M0 진행 예정)
+crates/tabula-mobile    태블릿 쪽 Rust 코어 (uniffi로 Kotlin에 노출)
+crates/uniffi-bindgen   Kotlin 바인딩 생성기 (호스트 전용)
+android/                Kotlin 앱 (Compose, 포그라운드 서비스)
+scripts/build-android-core.sh  .so + 바인딩 빌드 (Gradle이 부름)
 gnome-extension/        빠른 설정 토글                (M0 진행 예정)
 packaging/              systemd 유저 서비스
 scripts/check-env.sh    개발 환경 점검

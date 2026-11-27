@@ -1,0 +1,32 @@
+[package]
+name = "tabula-mobile"
+description = "태블릿 쪽 Rust 코어. 안드 앱(Kotlin)이 uniffi로 부름"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "tabula_mobile"
+# cdylib: 안드 앱이 로드하는 libtabula_mobile.so / lib: 호스트 테스트용
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+tabula-proto.workspace = true
+tabula-net.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uniffi.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+paranoid-android = "0.2"
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

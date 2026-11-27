@@ -1,0 +1,17 @@
+[package]
+name = "uniffi-bindgen"
+description = "tabula-mobile의 Kotlin 바인딩 생성기 (호스트에서만 씀)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "main.rs"
+
+[dependencies]
+# tabula-mobile과 버전이 정확히 같아야 함 (워크스페이스에서 한 군데로 관리)
+uniffi = { workspace = true, features = ["cli"] }
