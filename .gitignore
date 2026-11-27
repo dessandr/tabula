@@ -1,0 +1,14 @@
+/target
+/env-report.txt
+
+# Android
+android/.gradle/
+android/**/build/
+android/local.properties
+android/.idea/
+*.iml
+android/app/src/main/jniLibs/
+
+# GNOME extension build output
+gnome-extension/*.zip
+gnome-extension/schemas/gschemas.compiled

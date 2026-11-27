@@ -1,0 +1,13 @@
+[package]
+name = "tabula-proto"
+description = "tabula 와이어 포맷 — 노트북(tabulad)과 태블릿(tabula-mobile)이 같이 씀"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+postcard.workspace = true
+thiserror.workspace = true

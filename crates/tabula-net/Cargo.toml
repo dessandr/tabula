@@ -1,0 +1,31 @@
+[package]
+name = "tabula-net"
+description = "tabula 연결 계층: 인증서 핀닝, QR 페어링, QUIC 채널, mDNS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+tabula-proto.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+# ring 백엔드: 안드 크로스컴파일(cargo-ndk)이 aws-lc-rs보다 훨씬 쉬움
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+url = "2"
+mdns-sd = "0.22"
+if-addrs = "0.15"
+
+[dev-dependencies]
+tempfile = "3"
