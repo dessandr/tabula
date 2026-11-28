@@ -1,0 +1,6 @@
+# tabula: 노트북 데몬이 가상 펜(uinput)을 만들 수 있게 /dev/uinput을 열어줌.
+# uaccess = 지금 화면 앞에 로그인한 사용자에게만 권한 (다른 사용자·원격 세션은 못 씀).
+# 설치:
+#   sudo install -m644 packaging/60-tabula-uinput.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=uinput
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

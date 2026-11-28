@@ -102,6 +102,27 @@ GSETTINGS_BACKEND=memory dbus-run-session -- bash -c \
   'tabulad run & gnome-shell --devkit --wayland & sleep 5; gnome-extensions enable tabula@dessandr.github.io; wait'
 ```
 
+## 스파이크 1 결과: 그놈에서 가상 펜 필압 (2026-11-28, 통과)
+
+설계 문서의 최대 리스크("GNOME이 uinput 가상 펜을 가상 모니터에 매핑 못 함")를 확인함. 노트북만으로 함
+(`/dev/uinput` 권한: `packaging/60-tabula-uinput.rules`).
+
+| 확인 | 결과 |
+| --- | --- |
+| 그놈이 uinput 가상 펜(`INPUT_PROP_DIRECT`)을 태블릿 펜으로 받음 | 통과 (GTK 도구 종류 = 펜) |
+| 필압·기울기가 앱까지 감 (웨이랜드 태블릿 프로토콜 → GTK4) | 통과 (필압 4095 → 1.00, 기울기 ±40° → ±0.44) |
+| `RecordVirtual` 가상 모니터에 매핑 (그놈 설정 `output` = EDID `MetaVendor`/`Virtual remote monitor`) | 통과 |
+| 노트북 실제 모니터에 명시 매핑 (M6 미러·판타블렛용) | 통과 |
+
+```bash
+cargo run -p tabula-pen --example pen_probe -- 5        # 가상 펜으로 필압·기울기 획 세 번
+gjs -m crates/tabula-pen/examples/pen_view.js [Meta-0]   # 받은 필압·기울기를 찍는 확인 창
+gjs -m crates/tabula-pen/examples/vmon.js                # 가상 모니터 만들기 (PipeWire 노드 출력)
+```
+
+가상 모니터 영상은 Mutter가 프레임 수 가변(`framerate=0/1`)으로 내줘서, `pipewiresrc` caps에 고정
+프레임을 넣으면 협상이 실패함 (크기만 지정).
+
 ## 파일 위치
 
 | 무엇 | 경로 |
@@ -129,7 +150,7 @@ android/privileged      shell 권한 입력 주입기 (Shizuku 서비스·adb �
 docs/design.md          설계 & 로드맵 (Claude 문서 사본)
 scripts/build-android-core.sh  .so + 바인딩 빌드 (Gradle이 부름)
 gnome-extension/        그놈 빠른 설정 토글 (GJS, GNOME 50)
-packaging/              systemd 유저 서비스
+packaging/              systemd 유저 서비스, uinput udev 규칙
 scripts/check-env.sh    개발 환경 점검
 ```
 
