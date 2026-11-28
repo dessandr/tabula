@@ -93,6 +93,9 @@ dependencies {
 
   // uniffi 바인딩은 JNA로 .so를 부름. 안드에선 aar(네이티브 libjnidispatch 포함)를 써야 함
   implementation(variantOf(libs.jna) { artifactType("aar") })
+  // Shizuku로 shell 권한 주입기를 띄움 (노트북 adb 없이)
+  implementation(libs.shizuku.api)
+  implementation(libs.shizuku.provider)
   // QR 스캔 (Google Play 서비스 스캐너 UI라 카메라 권한이 필요 없음)
   implementation(libs.play.services.code.scanner)
 }

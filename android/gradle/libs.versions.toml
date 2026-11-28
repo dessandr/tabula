@@ -10,6 +10,8 @@ composeBom = "2026.11.01"
 # uniffi Kotlin 바인딩이 씀
 jna = "5.19.1"
 codeScanner = "16.1.0"
+# 설계 결정 1: 태블릿이 노트북 adb 없이 shell 권한을 얻는 메인 경로
+shizuku = "13.1.5"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
@@ -22,6 +24,8 @@ compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
 compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
 compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
+shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
 play-services-code-scanner = { module = "com.google.android.gms:play-services-code-scanner", version.ref = "codeScanner" }
 
 [plugins]

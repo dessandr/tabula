@@ -46,6 +46,15 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <!-- Shizuku가 이 앱에 바인더를 건네주는 통로 (Shizuku 규칙 그대로) -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
         <!-- QR 스캐너 모듈을 설치 때 미리 받아둠 -->
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"

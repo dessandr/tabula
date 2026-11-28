@@ -29,7 +29,7 @@ use tabula_proto::{Mode, ScreenInfo};
 use tokio::sync::{watch, Notify};
 use tracing::{debug, info};
 
-use crate::link::{DeviceState, LoopFlags, Target};
+use crate::link::{DeviceState, LocalInjector, LoopFlags, Target};
 use crate::store::Store;
 
 /// 실제 앱에서 mDNS로 노트북을 찾는 시간. 못 찾으면 저장된 주소로 시도함.
@@ -134,6 +134,8 @@ pub(crate) struct Shared {
     pub device: watch::Sender<DeviceState>,
     /// `retry_now()`가 재시도 대기를 깨움
     pub nudge: Notify,
+    /// 앱이 Shizuku로 띄운 주입기. 연결 루프가 지켜보다 붙음
+    pub local_injector: watch::Sender<Option<LocalInjector>>,
     pub mdns_timeout: Duration,
     listener: Arc<dyn CoreListener>,
     /// 연결 루프 세대. 루프를 새로 띄우거나 멈추면 올라가고, 예전 루프의 늦은 알림은 버림.
@@ -284,6 +286,19 @@ impl TabulaCore {
         self.shared.emit_state(generation, LinkState::Stopped);
     }
 
+    /// 앱이 Shizuku로 띄운 shell 권한 주입기(127.0.0.1:port)를 알려줌. 노트북에 연결돼 있으면
+    /// 바로 붙고, 아니면 다음에 연결될 때 붙음. 노트북이 adb로 띄운 주입기보다 우선함.
+    pub fn use_local_injector(&self, port: u16, token: String) {
+        self.shared
+            .local_injector
+            .send_replace(Some(LocalInjector { port, token }));
+    }
+
+    /// Shizuku 주입기가 사라짐 (Shizuku가 꺼졌거나 서비스가 죽음).
+    pub fn clear_local_injector(&self) {
+        self.shared.local_injector.send_replace(None);
+    }
+
     /// 재시도 대기 중이면 바로 다시 시도함 (와이파이가 다시 붙었을 때 등).
     pub fn retry_now(&self) {
         // notify_one이면 대기 중인 루프가 없을 때(연결돼 있을 때) 허가가 남아서,
@@ -348,6 +363,7 @@ impl TabulaCore {
                 app_version,
                 device,
                 nudge: Notify::new(),
+                local_injector: watch::channel(None).0,
                 mdns_timeout,
                 listener,
                 generation: AtomicU64::new(0),

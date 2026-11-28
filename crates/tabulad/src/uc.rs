@@ -2,8 +2,9 @@
 //! 노트북 화면 오른쪽 끝 가로채기를 켜고, 가로챈 입력을 [`tabula_uc::Uc`]로 바꿔 태블릿에 보냄.
 //!
 //! 준비 순서 (하나라도 안 되면 경계를 켜지 않음 — 커서가 넘어갔는데 아무 일도 없으면 안 되니까):
-//! 1. adb로 태블릿 안에 주입기를 띄움 ([`crate::adb`])
-//! 2. 태블릿에 `UseInjector`로 알림 → 태블릿이 `Status { privilege: HostAdb }`로 준비 완료를 알림
+//! 1. 태블릿이 Shizuku로 주입기를 직접 띄웠으면(`Status { privilege: Shizuku }`) 2로.
+//!    아니면 adb로 태블릿 안에 주입기를 띄우고([`crate::adb`]) `UseInjector`로 알림
+//! 2. 태블릿이 `Status { privilege: Shizuku | HostAdb }`로 준비 완료를 알림
 //! 3. 가로채기 세션을 엶 (처음 한 번 그놈 허용 창) → 경계를 켬
 //!
 //! M1은 태블릿 하나만 다룸 (가장 최근에 붙은 것).
@@ -26,8 +27,15 @@ const INJECTOR_RETRY: Duration = Duration::from_secs(10);
 struct Tablet {
     id: String,
     name: String,
-    /// 주입기에 붙어서 입력을 받을 수 있음
-    ready: bool,
+    /// 태블릿이 알려준 입력 주입기 상태. 처음 상태 보고 전엔 `None`
+    privilege: Option<PrivilegeMethod>,
+}
+
+impl Tablet {
+    /// 주입기(Shizuku든 노트북 adb든)에 붙어서 입력을 받을 수 있음
+    fn ready(&self) -> bool {
+        self.privilege.is_some_and(|p| p != PrivilegeMethod::None)
+    }
 }
 
 struct Ctl {
@@ -129,7 +137,7 @@ impl Ctl {
                 self.tablet = Some(Tablet {
                     id: info.id,
                     name: info.name,
-                    ready: false,
+                    privilege: None,
                 });
             }
             ServerEvent::Disconnected { id, .. } => {
@@ -144,12 +152,11 @@ impl Ctl {
             }
             ServerEvent::Status { id, privilege, .. } => {
                 if let Some(t) = self.tablet.as_mut().filter(|t| t.id == id) {
-                    let ready = privilege == PrivilegeMethod::HostAdb;
-                    if ready != t.ready {
-                        info!(tablet = %t.name, ready, "tablet input injector");
+                    if t.privilege != Some(privilege) {
+                        info!(tablet = %t.name, ?privilege, "tablet input injector");
                     }
-                    t.ready = ready;
-                    if !ready && self.active.is_some() {
+                    t.privilege = Some(privilege);
+                    if !t.ready() && self.active.is_some() {
                         self.give_back("tablet lost its injector");
                     }
                 }
@@ -166,7 +173,7 @@ impl Ctl {
     fn on_capture(&mut self, ev: CaptureEvent) {
         match ev {
             CaptureEvent::Activated { cursor } => {
-                if !self.tablet.as_ref().is_some_and(|t| t.ready) {
+                if !self.tablet.as_ref().is_some_and(Tablet::ready) {
                     // 경계를 끄기 직전에 닿은 경우 등: 바로 돌려줌
                     if let Some(c) = &self.capture {
                         c.release(cursor.1);
@@ -257,11 +264,16 @@ impl Ctl {
             return;
         };
 
-        // 1. 주입기
+        // 1. 주입기. 태블릿이 Shizuku로 직접 띄웠으면 노트북 adb 쪽은 필요 없음.
+        //    처음 상태 보고 전엔 기다림 (Shizuku인데 괜히 adb로 하나 더 띄우지 않게)
+        let privilege = self.tablet.as_ref().and_then(|t| t.privilege);
+        if privilege == Some(PrivilegeMethod::Shizuku) && self.injector.take().is_some() {
+            info!("tablet uses Shizuku; laptop adb injector stopped");
+        }
         let retry_ok = self
             .injector_failed_at
             .map_or(true, |t| t.elapsed() >= INJECTOR_RETRY);
-        if self.injector.is_none() && retry_ok {
+        if self.injector.is_none() && privilege == Some(PrivilegeMethod::None) && retry_ok {
             match adb::launch().await {
                 Ok(inj) => {
                     info!(serial = %inj.serial, port = inj.port, "injector started on the tablet");
@@ -283,7 +295,7 @@ impl Ctl {
         }
 
         // 2–3. 태블릿이 준비되면 가로채기
-        let ready = self.tablet.as_ref().is_some_and(|t| t.ready);
+        let ready = self.tablet.as_ref().is_some_and(Tablet::ready);
         if ready && self.capture.is_none() && !self.capture_failed {
             match Capture::open().await {
                 Ok((c, rx)) => {

@@ -5,6 +5,8 @@ android {
   namespace = "org.tabula.mobile.privileged"
   compileSdk { version = release(37) { minorApiLevel = 2 } }
   defaultConfig { minSdk = 30 }
+  // Shizuku 서비스와 앱이 주고받는 IInjectorService
+  buildFeatures { aidl = true }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17

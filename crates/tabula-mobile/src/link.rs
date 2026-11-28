@@ -34,12 +34,7 @@ impl DeviceState {
         ClientMsg::Status {
             battery_pct: self.battery_pct,
             charging: self.charging,
-            // 지금은 노트북이 adb로 띄운 주입기만 있음 (Shizuku는 나중에)
-            privilege: if injector.is_some() {
-                PrivilegeMethod::HostAdb
-            } else {
-                PrivilegeMethod::None
-            },
+            privilege: injector.as_ref().map_or(PrivilegeMethod::None, |i| i.via),
         }
     }
 }
@@ -96,6 +91,7 @@ async fn run_inner(
     let mut attempt = 0usize;
     // 주입기 연결은 노트북과 재접속해도 유지함 (주입기는 태블릿 안에 있음)
     let mut injector: Option<Injector> = None;
+    let mut local = shared.local_injector.subscribe();
     // 첫 Connecting은 launch()가 동기로 알림 (pair() 직후 상태를 바로 믿을 수 있게)
     loop {
         let addrs = tokio::select! {
@@ -146,6 +142,7 @@ async fn run_inner(
                     hello_screen,
                     &mut stop,
                     &mut injector,
+                    &mut local,
                 )
                 .await;
                 flags.connected.store(false, Ordering::SeqCst);
@@ -213,12 +210,16 @@ async fn drive(
     hello_screen: Screen,
     stop: &mut watch::Receiver<bool>,
     injector: &mut Option<Injector>,
+    local: &mut watch::Receiver<Option<LocalInjector>>,
 ) -> Ended {
     let lost = || Ended::Lost("연결이 끊겼어요".into());
     let mut device = shared.device.subscribe();
     let mut sent = *device.borrow_and_update();
     let mut input = s.take_input().expect("fresh session has an input receiver");
     let mut dropped_inputs = 0u64;
+    // 앱이 Shizuku 주입기를 알려줬으면 (연결 전에 왔어도) 지금 맞춤
+    let want = local.borrow_and_update().clone();
+    apply_local(injector, want).await;
     if s.send(sent.status_msg(injector)).is_err() {
         return lost();
     }
@@ -248,10 +249,13 @@ async fn drive(
                 }
                 Some(ServerMsg::SetMode(m)) => shared.emit_mode(generation, m.into()),
                 Some(ServerMsg::UseInjector { port, token }) => {
-                    if injector.as_ref().is_some_and(|i| i.port == port && i.token == token) {
+                    if injector.as_ref().is_some_and(|i| {
+                        (i.port == port && i.token == token) || i.via == PrivilegeMethod::Shizuku
+                    }) {
+                        // 이미 그 주입기거나, Shizuku 주입기가 있으면 노트북 adb 쪽은 안 씀
                         continue;
                     }
-                    *injector = match Injector::connect(port, &token).await {
+                    *injector = match Injector::connect(port, &token, PrivilegeMethod::HostAdb).await {
                         Ok(i) => {
                             info!(port, "injector connected: virtual mouse and keyboard ready");
                             Some(i)
@@ -270,6 +274,16 @@ async fn drive(
                 Some(other) => debug!(?other, "ignored message"),
                 None => return lost(),
             },
+            changed = local.changed() => {
+                if changed.is_err() {
+                    continue;
+                }
+                let want = local.borrow_and_update().clone();
+                apply_local(injector, want).await;
+                if s.send(sent.status_msg(injector)).is_err() {
+                    return lost();
+                }
+            }
             Some(m) = input.recv() => {
                 match injector.as_mut() {
                     Some(inj) => {
@@ -360,5 +374,42 @@ mod unit {
             .map(|i| format!("10.0.0.{i}:1").parse().unwrap())
             .collect();
         assert_eq!(merge_addrs(&[], &many).len(), MAX_SAVED_ADDRS);
+    }
+}
+
+/// 앱이 Shizuku로 띄운 주입기 (127.0.0.1:port, 토큰).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LocalInjector {
+    pub port: u16,
+    pub token: String,
+}
+
+/// Shizuku 주입기를 원하는 상태로 맞춤. 붙기에 실패하면 지금 쓰던 걸 그대로 둠.
+async fn apply_local(injector: &mut Option<Injector>, want: Option<LocalInjector>) {
+    match want {
+        Some(l) => {
+            if injector
+                .as_ref()
+                .is_some_and(|i| i.port == l.port && i.token == l.token)
+            {
+                return;
+            }
+            match Injector::connect(l.port, &l.token, PrivilegeMethod::Shizuku).await {
+                Ok(i) => {
+                    info!(port = l.port, "Shizuku injector connected");
+                    *injector = Some(i);
+                }
+                Err(e) => warn!("Shizuku injector: {e:#}"),
+            }
+        }
+        None => {
+            if injector
+                .as_ref()
+                .is_some_and(|i| i.via == PrivilegeMethod::Shizuku)
+            {
+                info!("Shizuku injector released");
+                *injector = None;
+            }
+        }
     }
 }

@@ -149,6 +149,7 @@ private fun MainScreen(onScan: () -> Unit, onPaste: (String) -> Unit) {
   val mode by link.mode.collectAsStateWithLifecycle()
   val rtt by link.rtt.collectAsStateWithLifecycle()
   val host by link.host.collectAsStateWithLifecycle()
+  val shizuku by ShizukuBridge.state.collectAsStateWithLifecycle()
   var pasting by remember { mutableStateOf(false) }
   var confirmingForget by remember { mutableStateOf(false) }
 
@@ -168,6 +169,12 @@ private fun MainScreen(onScan: () -> Unit, onPaste: (String) -> Unit) {
           if (state is LinkState.Connected) {
             Text("모드: ${modeLabel(mode)}", style = MaterialTheme.typography.bodyMedium)
             rtt?.let { Text("지연: %.1f ms".format(it), style = MaterialTheme.typography.bodyMedium) }
+          }
+          if (host != null) {
+            Text("입력: ${shizukuLabel(shizuku)}", style = MaterialTheme.typography.bodyMedium)
+            if (shizuku == ShizukuBridge.State.NO_PERMISSION) {
+              OutlinedButton(onClick = { ShizukuBridge.requestPermission() }) { Text("Shizuku 권한 허용") }
+            }
           }
         }
       }
@@ -243,6 +250,15 @@ private fun PasteDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
     dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
   )
 }
+
+private fun shizukuLabel(s: ShizukuBridge.State) =
+  when (s) {
+    ShizukuBridge.State.READY -> "Shizuku (노트북 adb 필요 없음)"
+    ShizukuBridge.State.CONNECTING -> "Shizuku 연결 중…"
+    ShizukuBridge.State.NO_PERMISSION -> "Shizuku 권한이 필요해요"
+    ShizukuBridge.State.FAILED -> "Shizuku 오류 — 노트북 adb로 대신"
+    ShizukuBridge.State.NOT_RUNNING -> "노트북 adb (Shizuku가 꺼져 있음)"
+  }
 
 private fun modeLabel(m: HostMode) =
   when (m) {

@@ -1,12 +1,16 @@
 //! 태블릿 안 shell 권한 주입기(`android/privileged`의 `InjectorMain`)에 붙어서 UC 입력을
 //! 가상 마우스·키보드(`/dev/uhid`)로 넣음.
 //!
-//! 주입기는 노트북이 adb로 띄우고, 포트와 토큰은 노트북이 `ServerMsg::UseInjector`로 알려줌.
+//! 주입기를 띄우는 길은 둘 (설계 결정 1):
+//! - Shizuku(메인): 앱이 Shizuku로 띄우고 포트·토큰을 [`crate::TabulaCore::use_local_injector`]로 넘김
+//! - 노트북 adb(백업): 노트북이 띄우고 `ServerMsg::UseInjector`로 알려줌
+//!
+//! 둘 다 있으면 Shizuku 쪽을 씀 (노트북 adb 연결이 없어도 되니까).
 //! 프레임 형식은 `InjectorMain` 주석과 같음: `[종류 u8][길이 u16 BE][내용]`.
 
 use anyhow::{Context, Result};
 use tabula_proto::hid::{keyboard_report, mouse_report, KEYBOARD_DESCRIPTOR, MOUSE_DESCRIPTOR};
-use tabula_proto::InputMsg;
+use tabula_proto::{InputMsg, PrivilegeMethod};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
@@ -23,12 +27,14 @@ const EDGE_RESET_REPORTS: usize = 3;
 pub(crate) struct Injector {
     pub port: u16,
     pub token: String,
+    /// 이 주입기를 누가 띄웠나 (노트북에 권한 상태로 알림)
+    pub via: PrivilegeMethod,
     stream: TcpStream,
 }
 
 impl Injector {
     /// 접속해서 토큰을 보내고 가상 마우스·키보드를 만듦.
-    pub async fn connect(port: u16, token: &str) -> Result<Injector> {
+    pub async fn connect(port: u16, token: &str, via: PrivilegeMethod) -> Result<Injector> {
         let mut stream = TcpStream::connect(("127.0.0.1", port))
             .await
             .with_context(|| format!("connect injector 127.0.0.1:{port}"))?;
@@ -37,6 +43,7 @@ impl Injector {
         let mut me = Injector {
             port,
             token: token.to_string(),
+            via,
             stream,
         };
         me.create(MOUSE_ID, "tabula mouse", MOUSE_DESCRIPTOR)

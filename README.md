@@ -4,7 +4,7 @@
 유니버설 컨트롤 → 사이드카 → 액정 타블렛 순서로 만듦. 설계와 로드맵은 [`docs/design.md`](docs/design.md)
 (원본은 Claude 문서 「태블릿 연속성 패키지 — 설계 & 로드맵」).
 
-## 지금 되는 것 (M1 진행 중)
+## 지금 되는 것 (M0 완료, M1 진행 중)
 
 - `tabula-proto`: 와이어 포맷 (postcard 프레임)
 - `tabula-net`: 인증서 지문 핀닝 + QR 일회용 토큰 페어링 + QUIC 제어 채널 + mDNS
@@ -17,7 +17,7 @@
   - `tabula-capture`: InputCapture 포털 + libei로 화면 끝에서 입력 가로채기
   - `tabula-uc`: 커서 위치 추정(데드레코닝)·복귀 판단, evdev → HID 키 변환
   - `android/privileged`: shell 권한 입력 주입기(`/dev/uhid` 가상 마우스·키보드). 지금은
-    노트북이 adb로 띄움 (Shizuku 경로는 아직)
+    Shizuku로 띄우거나, 없으면 노트북이 adb로 띄움
 
 ## 빠른 확인 (안드 앱 없이)
 
@@ -62,20 +62,45 @@ adb logcat -s tabula                        # Rust 코어와 앱 로그
 
 ## 유니버설 컨트롤 쓰기
 
-태블릿을 페어링하고 **adb로 연결해 둔 상태**(USB 또는 `adb connect`)에서:
+태블릿에 입력을 넣는 shell 권한 주입기를 띄우는 길은 둘 (설계 결정 1):
+
+- **Shizuku (메인, 노트북 adb 필요 없음)**: 태블릿에 [Shizuku](https://shizuku.rikka.app/)를 깔고
+  "무선 디버깅으로 시작"(재부팅마다 다시) → tabula 앱의 "Shizuku 권한 허용". 앱 화면에
+  `입력: Shizuku`가 뜨면 끝. adb가 붙어 있으면 노트북에서 시작해도 됨:
+  `adb shell "$(adb shell pm path moe.shizuku.privileged.api | sed 's/package://; s#/base.apk##')/lib/arm64/libshizuku.so"`
+- **노트북 adb (백업)**: Shizuku가 없으면 노트북이 adb(USB 또는 `adb connect`)로 주입기를 띄움
+
 
 ```bash
 tabulad mode uc        # 노트북에 "입력 캡처 허용" 창이 뜨면 허용 (데몬을 새로 띄울 때마다 뜸)
 tabulad mode off       # 끔 (태블릿의 가상 마우스·키보드도 사라짐)
 ```
 
-데몬이 adb로 태블릿 안에 주입기를 띄우고 → 태블릿 앱이 거기 붙어서 준비됐다고 알리면 →
-화면 오른쪽 끝 경계를 켬. adb 기기가 여러 대면 `TABULA_ADB_SERIAL`로 고름.
+태블릿이 주입기에 붙어서(Shizuku 또는 노트북 adb) 준비됐다고 알리면 화면 오른쪽 끝 경계를 켬.
+adb 경로에서 adb 기기가 여러 대면 `TABULA_ADB_SERIAL`로 고름.
 터치패드 세 손가락 제스처는 그놈이 직접 처리해서 태블릿으로 안 넘어감.
 태블릿 포인터 가속(빠르면 최대 3배 이상)을 끌 수 없어서, 특히 무선에선 커서가 아직 왼쪽 끝에
 안 닿았는데 노트북으로 돌아올 수 있음. 그럴 땐 Ctrl+Alt+←를 같이 씀. (레노버 태블릿의 커서
 위치 API `IInputManager.registerPointerPositionChangedListener`·`setPointerPosition`은
 `com.motorola.permission.POINTER_CONTROL` 권한이 필요해서 shell 권한으로도 못 씀.)
+
+## 그놈 빠른 설정 토글
+
+```bash
+ln -sfn "$PWD/gnome-extension" ~/.local/share/gnome-shell/extensions/tabula@dessandr.github.io
+# 웨이랜드는 새 확장을 읽으려면 로그아웃했다 들어와야 함
+gnome-extensions enable tabula@dessandr.github.io
+```
+
+빠른 설정에 **tabula** 버튼이 생김: 누르면 끔 ↔ 마지막 모드, 펼치면 끔 / 유니버설 컨트롤 /
+사이드카(준비 중). 부제목에 모드와 연결된 태블릿이 보이고, 켜져 있으면 상단 막대에 아이콘이 뜸.
+
+로그아웃 없이 고쳐보려면 창 안에 시험용 셸을 띄움 (`sudo apt install mutter-dev-bin`):
+
+```bash
+GSETTINGS_BACKEND=memory dbus-run-session -- bash -c \
+  'tabulad run & gnome-shell --devkit --wayland & sleep 5; gnome-extensions enable tabula@dessandr.github.io; wait'
+```
 
 ## 파일 위치
 
@@ -100,10 +125,10 @@ crates/tabula-clip      클립보드, 파일                (M2, M5)
 crates/tabula-mobile    태블릿 쪽 Rust 코어 (uniffi로 Kotlin에 노출)
 crates/uniffi-bindgen   Kotlin 바인딩 생성기 (호스트 전용)
 android/app             Kotlin 앱 (Compose, 포그라운드 서비스)
-android/privileged      shell 권한 입력 주입기 (adb·Shizuku 공용)
+android/privileged      shell 권한 입력 주입기 (Shizuku 서비스·adb 진입점 공용)
 docs/design.md          설계 & 로드맵 (Claude 문서 사본)
 scripts/build-android-core.sh  .so + 바인딩 빌드 (Gradle이 부름)
-gnome-extension/        빠른 설정 토글                (M0 진행 예정)
+gnome-extension/        그놈 빠른 설정 토글 (GJS, GNOME 50)
 packaging/              systemd 유저 서비스
 scripts/check-env.sh    개발 환경 점검
 ```

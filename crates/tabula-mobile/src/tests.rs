@@ -439,3 +439,87 @@ fn uc_input_reaches_the_injector_as_hid_reports() {
         }
     }
 }
+
+#[test]
+fn shizuku_injector_wins_over_laptop_adb() {
+    use tabula_proto::{InputMsg, PrivilegeMethod, ServerMsg};
+
+    let mut laptop = Laptop::start();
+    let tab = Tablet::new();
+    // 노트북에 붙기 전에 알려준 Shizuku 주입기도 붙은 뒤에 적용됨
+    let (shizuku_port, shizuku) = fake_injector("shz");
+    tab.core.use_local_injector(shizuku_port, "shz".into());
+    tab.core.pair(laptop.pairing_uri()).unwrap();
+    tab.wait_state(connected);
+    let id = match laptop.wait_event(|e| matches!(e, ServerEvent::Connected(_))) {
+        ServerEvent::Connected(info) => info.id,
+        _ => unreachable!(),
+    };
+    assert_eq!(shizuku.recv_timeout(WAIT).unwrap().0, 1, "mouse created");
+    assert_eq!(shizuku.recv_timeout(WAIT).unwrap().0, 1, "keyboard created");
+    laptop.wait_event(|e| {
+        matches!(
+            e,
+            ServerEvent::Status {
+                privilege: PrivilegeMethod::Shizuku,
+                ..
+            }
+        )
+    });
+
+    // 노트북이 adb 주입기를 알려줘도 안 붙음
+    let (adb_port, adb) = fake_injector("adb");
+    assert!(laptop.server.send(
+        &id,
+        ServerMsg::UseInjector {
+            port: adb_port,
+            token: "adb".into()
+        }
+    ));
+    assert!(laptop.server.send_input(&id, InputMsg::EdgeReset));
+    for _ in 0..3 {
+        assert_eq!(
+            shizuku.recv_timeout(WAIT).unwrap().0,
+            2,
+            "input goes to Shizuku"
+        );
+    }
+    assert!(
+        adb.recv_timeout(Duration::from_millis(300)).is_err(),
+        "laptop adb injector must not be used while Shizuku is there"
+    );
+
+    // Shizuku가 사라지면 놓고 노트북에 알림
+    tab.core.clear_local_injector();
+    laptop.wait_event(|e| {
+        matches!(
+            e,
+            ServerEvent::Status {
+                privilege: PrivilegeMethod::None,
+                ..
+            }
+        )
+    });
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match shizuku.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(_) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("Shizuku injector not released"),
+        }
+    }
+    // 그다음엔 노트북 adb 주입기를 다시 받아들임
+    assert!(laptop.server.send(
+        &id,
+        ServerMsg::UseInjector {
+            port: adb_port,
+            token: "adb".into()
+        }
+    ));
+    assert_eq!(
+        adb.recv_timeout(WAIT).unwrap().0,
+        1,
+        "adb injector now used"
+    );
+    tab.core.stop();
+}
