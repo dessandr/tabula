@@ -1,0 +1,7 @@
+{
+  "uuid": "tabula@dessandr.github.io",
+  "name": "tabula",
+  "description": "안드 태블릿 연속성(tabula) 빠른 설정 토글: 끔 / 유니버설 컨트롤 / 사이드카",
+  "shell-version": ["50"],
+  "url": "https://github.com/dessandr/tabula"
+}
