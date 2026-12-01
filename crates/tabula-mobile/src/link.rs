@@ -3,20 +3,32 @@
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tabula_net::client::{connect, ClientError, ClientOptions, Session};
 use tabula_net::{mdns, now_us, Fingerprint};
-use tabula_proto::{ClientMsg, DeviceKind, ErrorCode, PrivilegeMethod, ServerMsg};
+use tabula_proto::{ClientMsg, DeviceKind, ErrorCode, InputMsg, PrivilegeMethod, ServerMsg};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use crate::injector::Injector;
+use crate::merge::MouseMerger;
 use crate::store::SavedHost;
 use crate::{LinkState, Screen, Shared};
 
 /// RTT 표시용 핑 간격. 연결 유지는 QUIC keep-alive(4초)가 따로 함.
 const PING_EVERY: Duration = Duration::from_secs(5);
+/// UC 입력을 받은 뒤 이 시간 동안은 와이파이 절전을 막는 핑을 보냄.
+///
+/// 태블릿이 받기만 하면 와이파이가 절전에 들어가고, 공유기는 다음 비콘(약 100 ms)까지 패킷을
+/// 모았다가 한꺼번에 넘김 → 커서가 멈췄다 튐. 태블릿이 계속 조금씩 보내면 깨어 있음.
+/// 앱이 앞에 없을 때(UC 중엔 보통 다른 앱이 앞에 있음) 안드로이드 저지연 Wi-Fi 잠금은 안 먹어서 이렇게 함.
+const KEEP_AWAKE_FOR: Duration = Duration::from_secs(30);
+const KEEP_AWAKE_EVERY: Duration = Duration::from_millis(20);
+/// 절전 방지 핑의 seq 표시 (노트북은 seq를 그대로 돌려줌). 이 핑의 RTT는 화면에 안 띄우고 통계로만 씀.
+const AWAKE_SEQ: u32 = 1 << 31;
+/// UC 통계를 로그로 남기는 간격 (입력이 있었을 때만)
+const STATS_EVERY: Duration = Duration::from_secs(10);
 /// 재시도 간격(초). 마지막 값에서 멈춤.
 const BACKOFF_SECS: [u64; 6] = [1, 2, 4, 8, 15, 30];
 /// host.json에 남길 주소 수
@@ -234,18 +246,67 @@ async fn drive(
     let mut tick = tokio::time::interval(PING_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut seq = 0u32;
+    let mut merger = MouseMerger::default();
+    let mut awake = tokio::time::interval(KEEP_AWAKE_EVERY);
+    awake.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut awake_seq = 0u32;
+    let mut last_input: Option<Instant> = None;
+    let mut awake_rtts: Vec<f64> = Vec::new();
+    let mut stats_tick = tokio::time::interval(STATS_EVERY);
+    stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
+        let flush_at = merger.deadline();
+        let keep_awake = last_input.is_some_and(|t| t.elapsed() < KEEP_AWAKE_FOR);
         tokio::select! {
             _ = tick.tick() => {
-                seq = seq.wrapping_add(1);
+                seq = seq.wrapping_add(1) & !AWAKE_SEQ;
                 if s.send(ClientMsg::Ping { seq, sent_us: now_us() }).is_err() {
                     return lost();
                 }
             }
+            _ = awake.tick(), if keep_awake => {
+                awake_seq = awake_seq.wrapping_add(1) | AWAKE_SEQ;
+                if s.send(ClientMsg::Ping { seq: awake_seq, sent_us: now_us() }).is_err() {
+                    return lost();
+                }
+            }
+            _ = tokio::time::sleep_until(flush_at.unwrap_or_else(Instant::now).into()),
+                if flush_at.is_some() =>
+            {
+                if let Some(m) = merger.flush() {
+                    if inject(injector, &m, &mut dropped_inputs).await
+                        && s.send(sent.status_msg(injector)).is_err()
+                    {
+                        return lost();
+                    }
+                }
+            }
+            _ = stats_tick.tick() => {
+                let st = merger.take_stats();
+                if st.msgs > 0 {
+                    let (p50, p95, max) = percentiles(&mut awake_rtts);
+                    info!(
+                        mouse_msgs = st.msgs,
+                        reports = st.reports,
+                        max_merged = st.max_merged,
+                        bursts = st.bursts,
+                        awake_pings = awake_rtts.len(),
+                        rtt_p50_ms = p50,
+                        rtt_p95_ms = p95,
+                        rtt_max_ms = max,
+                        "uc stats (last {}s)", STATS_EVERY.as_secs()
+                    );
+                }
+                awake_rtts.clear();
+            }
             msg = s.recv() => match msg {
-                Some(ServerMsg::Pong { sent_us, .. }) => {
+                Some(ServerMsg::Pong { seq, sent_us }) => {
                     let ms = now_us().saturating_sub(sent_us) as f64 / 1000.0;
-                    shared.emit_rtt(generation, ms);
+                    if seq & AWAKE_SEQ != 0 {
+                        awake_rtts.push(ms);
+                    } else {
+                        shared.emit_rtt(generation, ms);
+                    }
                 }
                 Some(ServerMsg::SetMode(m)) => shared.emit_mode(generation, m.into()),
                 Some(ServerMsg::UseInjector { port, token }) => {
@@ -285,21 +346,13 @@ async fn drive(
                 }
             }
             Some(m) = input.recv() => {
-                match injector.as_mut() {
-                    Some(inj) => {
-                        if let Err(e) = inj.send(&m).await {
-                            warn!("injector lost: {e:#}");
-                            *injector = None;
-                            if s.send(sent.status_msg(injector)).is_err() {
-                                return lost();
-                            }
-                        }
-                    }
-                    None => {
-                        dropped_inputs += 1;
-                        if dropped_inputs == 1 || dropped_inputs % 1000 == 0 {
-                            warn!(dropped_inputs, "UC input but no injector; dropping");
-                        }
+                let now = Instant::now();
+                last_input = Some(now);
+                for m in merger.push(m, now) {
+                    if inject(injector, &m, &mut dropped_inputs).await
+                        && s.send(sent.status_msg(injector)).is_err()
+                    {
+                        return lost();
                     }
                 }
             }
@@ -327,6 +380,39 @@ async fn drive(
             }
         }
     }
+}
+
+/// 주입기에 넣음. 주입기를 잃었으면 true (노트북에 상태를 다시 보내야 함).
+async fn inject(injector: &mut Option<Injector>, m: &InputMsg, dropped: &mut u64) -> bool {
+    match injector.as_mut() {
+        Some(inj) => {
+            if let Err(e) = inj.send(m).await {
+                warn!("injector lost: {e:#}");
+                *injector = None;
+                return true;
+            }
+        }
+        None => {
+            *dropped += 1;
+            if *dropped == 1 || *dropped % 1000 == 0 {
+                warn!(
+                    dropped_inputs = *dropped,
+                    "UC input but no injector; dropping"
+                );
+            }
+        }
+    }
+    false
+}
+
+/// (p50, p95, 최대) ms. 비었으면 0.
+fn percentiles(v: &mut [f64]) -> (f64, f64, f64) {
+    if v.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+    (at(0.5), at(0.95), v[v.len() - 1])
 }
 
 /// mDNS로 찾은 주소를 앞에, 알던 주소를 뒤에.
